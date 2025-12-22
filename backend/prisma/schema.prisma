@@ -12,25 +12,55 @@ datasource db {
 }
 
 model User {
-  id          Int      @id @default(autoincrement())
-  email       String   @unique
-  password    String
-  role        Role     @default(USER)
-  twoFASecret String?
-  createdAt   DateTime @default(now())
-  drafts      Draft[]
+  id            Int      @id @default(autoincrement())
+  email         String   @unique
+  password      String
+  role          Role     @default(USER)
+  name          String?
+  username      String?  @unique
+  phone         String?
+  bio           String?
+  timezone      String?  @default("Asia/Karachi")
+  notifications Boolean? @default(true)
+  instagram     String?
+  facebook      String?
+  twitter       String?
+  linkedin      String?
+  profilePic    String?
+  resetPasswordToken   String?
+  resetPasswordExpires DateTime?
+  otps          Otp[]
+  createdAt     DateTime @default(now())
+  drafts        Draft[]
+}
+model Otp {
+  id        Int      @id @default(autoincrement())
+  userId    Int
+  otp       String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id])
 }
 
 model Draft {
-  id        Int      @id @default(autoincrement())
+   id        Int      @id @default(autoincrement())
   userId    Int
   content   String   // JSON string: {text: "...", media: "filename"}
   platforms String[] // e.g., ["instagram"]
+  status    DraftStatus @default(PENDING) // ✅ ADD THIS
+  rejectionReason String? // ✅ ADD THIS
   createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt // ✅ ADD THIS
   user      User     @relation(fields: [userId], references: [id])
 }
 
 enum Role {
   USER
   ADMIN
+}
+enum DraftStatus {
+  PENDING
+  APPROVED 
+  REJECTED
+  PUBLISHED
 }
