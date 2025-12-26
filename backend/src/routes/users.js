@@ -1,6 +1,5 @@
 const express = require('express');
 const router = express.Router();
-const uploadMiddleware = require('../middleware/uploadMiddleware');
 const { 
   signup, 
   login, 
@@ -36,7 +35,7 @@ router.get('/me', authMiddleware, getCurrentUser);
 
 // Profile picture routes
 router.delete('/profile-picture', authMiddleware, removeProfilePicture);
-router.post('/upload-profile-picture', authMiddleware, uploadMiddleware, uploadProfilePicture);
+router.post('/upload-profile-picture', authMiddleware, authMiddleware, uploadProfilePicture);
 
 // User profile routes (keep these last to avoid conflict)
 router.get('/:id', authMiddleware, getUserProfile);

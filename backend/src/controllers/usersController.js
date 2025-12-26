@@ -64,50 +64,137 @@ exports.uploadProfilePicture = async (req, res) => {
   try {
     console.log('🔄 Upload profile picture called');
     
-    if (!req.files || !req.files.profilePicture) {
-      return res.status(400).json({ error: 'No file uploaded' });
+    // Check if user is authenticated
+    if (!req.user || !req.user.userId) {
+      return res.status(401).json({ 
+        success: false,
+        error: 'Unauthorized. Please login again.' 
+      });
+    }
+    
+    const userId = req.user.userId;
+    
+    if (!req.files || Object.keys(req.files).length === 0) {
+      console.log('❌ No files uploaded');
+      return res.status(400).json({ 
+        success: false,
+        error: 'No file uploaded. Please select a file.' 
+      });
+    }
+    
+    if (!req.files.profilePicture) {
+      console.log('❌ No profilePicture field');
+      console.log('Available fields:', Object.keys(req.files));
+      return res.status(400).json({ 
+        success: false,
+        error: 'Please use field name: profilePicture' 
+      });
+    }
+    
+    const profilePicture = req.files.profilePicture;
+
+    console.log('📁 File details:', {
+      name: profilePicture.name,
+      size: profilePicture.size,
+      mimetype: profilePicture.mimetype
+    });
+
+    // Validate file type
+    const allowedTypes = ['image/jpeg', 'image/jpg', 'image/png', 'image/gif', 'image/webp'];
+    if (!allowedTypes.includes(profilePicture.mimetype)) {
+      return res.status(400).json({ 
+        success: false,
+        error: 'Invalid file type. Only JPG, PNG, GIF, WEBP allowed.' 
+      });
     }
 
-    const profilePicture = req.files.profilePicture;
-    const userId = req.user.userId;
+    // Validate file size (5MB max)
+    if (profilePicture.size > 5 * 1024 * 1024) {
+      return res.status(400).json({ 
+        success: false,
+        error: 'File too large. Maximum 5MB allowed.' 
+      });
+    }
+    const uploadDir = path.join(__dirname, '..', '..', 'uploads', 'profile-pictures');
+    
+    console.log('📁 Upload directory:', uploadDir);
+    console.log('📁 Directory exists?', fs.existsSync(uploadDir));
 
-    // Create uploads directory if it doesn't exist
-    const uploadDir = path.join(__dirname, '../uploads/profile-pictures');
     if (!fs.existsSync(uploadDir)) {
       fs.mkdirSync(uploadDir, { recursive: true });
+      console.log('✅ Created directory:', uploadDir);
     }
 
     // Generate unique filename
-    const fileExtension = path.extname(profilePicture.name);
+    const fileExtension = path.extname(profilePicture.name).toLowerCase();
     const fileName = `profile-${userId}-${Date.now()}${fileExtension}`;
     const filePath = path.join(uploadDir, fileName);
 
+    console.log('💾 Saving to:', filePath);
+
     // Save file
-    await fs.promises.writeFile(filePath, profilePicture.data);
+    try {
+      await profilePicture.mv(filePath);
+      console.log('✅ File saved successfully');
+      console.log('✅ File exists?', fs.existsSync(filePath));
+    } catch (mvError) {
+      console.error('❌ File save error:', mvError);
+      return res.status(500).json({ 
+        success: false,
+        error: 'Failed to save file to server',
+        details: mvError.message 
+      });
+    }
 
-    // FIX: Use full URL with domain
-    const imageUrl = `http://localhost:5000/uploads/profile-pictures/${fileName}`;
+    // Generate URL - This should match your static serving path
+    const baseUrl = process.env.BASE_URL || 'http://localhost:5000';
+    const imageUrl = `${baseUrl}/uploads/profile-pictures/${fileName}`;
 
-    // Update user profile in database
-    await prisma.user.update({
-      where: { id: userId },
-      data: { profilePic: imageUrl }
-    });
+    console.log('🌐 Image URL:', imageUrl);
+    console.log('🔗 Test this URL manually:', imageUrl);
 
-    console.log('✅ Profile picture uploaded for user:', userId);
-    console.log('✅ Full image URL:', imageUrl);
-    
-    res.json({
-      success: true,
-      profilePictureUrl: imageUrl,
-      message: 'Profile picture uploaded successfully'
-    });
+    try {
+      const updatedUser = await prisma.user.update({
+        where: { id: parseInt(userId) },
+        data: { profilePic: imageUrl },
+        select: { id: true, email: true, profilePic: true }
+      });
+
+      console.log('✅ Database updated for user:', userId);
+
+      res.json({
+        success: true,
+        profilePictureUrl: imageUrl,
+        message: 'Profile picture uploaded successfully',
+        user: updatedUser
+      });
+
+    } catch (dbError) {
+      console.error('❌ Database update error:', dbError);
+      
+      // Try to delete the uploaded file since DB update failed
+      try {
+        if (fs.existsSync(filePath)) {
+          fs.unlinkSync(filePath);
+          console.log('🗑️ Deleted file after DB error');
+        }
+      } catch (cleanupError) {
+        console.error('Cleanup error:', cleanupError);
+      }
+      
+      res.status(500).json({ 
+        success: false,
+        error: 'Failed to update profile in database',
+        details: dbError.message 
+      });
+    }
 
   } catch (error) {
-    console.error('❌ Error uploading profile picture:', error);
+    console.error('❌ Unexpected error uploading profile picture:', error);
     res.status(500).json({ 
+      success: false,
       error: 'Failed to upload profile picture',
-      details: error.message 
+      details: process.env.NODE_ENV === 'development' ? error.message : undefined
     });
   }
 };
@@ -160,9 +247,8 @@ exports.removeProfilePicture = async (req, res) => {
     const userId = req.user.userId;
 
     console.log('🔄 Removing profile picture for user:', userId);
-    console.log('📁 User ID type:', typeof userId, 'Value:', userId);
 
-    // Get current user to check if they have a profile picture
+    // Get current user
     const user = await prisma.user.findUnique({
       where: { id: userId },
       select: { profilePic: true }
@@ -177,10 +263,13 @@ exports.removeProfilePicture = async (req, res) => {
     // If user has a profile picture, delete the file
     if (user.profilePic) {
       // Extract filename from URL
-      const fileName = user.profilePic.split('/').pop();
-      const filePath = path.join(__dirname, '../uploads/profile-pictures', fileName);
+      const fileName = user.profilePic.split('/').pop().split('?')[0]; // Remove query params
+      
+      // ✅ Use the same corrected path
+      const filePath = path.join(__dirname, '..', 'uploads', 'profile-pictures', fileName);
       
       console.log('📁 File to delete:', filePath);
+      console.log('📁 File exists?', fs.existsSync(filePath));
       
       // Delete the file from server
       if (fs.existsSync(filePath)) {
@@ -197,7 +286,7 @@ exports.removeProfilePicture = async (req, res) => {
       data: { profilePic: null }
     });
 
-    console.log('✅ Profile picture removed from database for user:', userId);
+    console.log('✅ Profile picture removed from database');
     
     res.json({
       success: true,
@@ -212,7 +301,6 @@ exports.removeProfilePicture = async (req, res) => {
     });
   }
 };
-
 exports.updateProfile = async (req, res) => {
   try {
     const { name, username, phone, bio, timezone, notifications, instagram, facebook, twitter, linkedin } = req.body;
@@ -240,77 +328,209 @@ exports.updateProfile = async (req, res) => {
   }
 };
 
-exports.signup = async (req, res) => {
-  const { email, password, role } = req.body;
+// exports.signup = async (req, res) => {
+//   const { email, password, role } = req.body;
 
-  // Strong Password: 8+ chars, A-Z, 0-9, !@#$%^&*
-  const passwordRegex = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[!@#$%^&*])/;
-  if (!password || password.length < 8 || !passwordRegex.test(password)) {
+//   // Strong Password: 8+ chars, A-Z, 0-9, !@#$%^&*
+//   const passwordRegex = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[!@#$%^&*])/;
+//   if (!password || password.length < 8 || !passwordRegex.test(password)) {
+//     return res.status(400).json({ 
+//       error: 'Password must be 8+ chars with uppercase, number, and special char (!@#$%^&*)' 
+//     });
+//   }
+
+//   try {
+//     const existingUser = await prisma.user.findUnique({ where: { email } });
+//     if (existingUser) return res.status(400).json({ error: 'Email already exists' });
+
+//     const hashedPassword = await bcrypt.hash(password, 10);
+
+//     // ONLY THESE EMAILS CAN BE ADMIN
+//     const adminEmails = ['bcsbs2212215@szabist.pk', 'muskanvijay942@gmail.com'];
+//     const userRole = adminEmails.includes(email) ? 'ADMIN' : 'USER';
+
+//     const user = await prisma.user.create({
+//       data: { 
+//         email, 
+//         password: hashedPassword, 
+//         role: userRole 
+//       }
+//     });
+
+//     // Generate OTP
+//     const otp = Math.floor(100000 + Math.random() * 900000).toString();
+//     const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
+
+//     await prisma.otp.create({
+//       data: { userId: user.id, otp, expiresAt }
+//     });
+
+//     await sendEmailOTP(email, otp);
+//     console.log(`SIGNUP OTP → ${email}: ${otp} | Role: ${userRole}`);
+
+//     res.json({ message: 'Check your email for OTP', userId: user.id });
+//   } catch (error) {
+//     console.error('Signup error:', error);
+//     res.status(500).json({ error: 'Server error' });
+//   }
+// };
+
+
+exports.signup = async (req, res) => {
+  const { email, password, name } = req.body;
+
+  // Basic validation
+  if (!email || !password) {
     return res.status(400).json({ 
-      error: 'Password must be 8+ chars with uppercase, number, and special char (!@#$%^&*)' 
+      error: 'Email and password are required' 
+    });
+  }
+
+  // Password validation (simpler for now)
+  if (!password || password.length < 6) {
+    return res.status(400).json({ 
+      error: 'Password must be at least 6 characters long' 
     });
   }
 
   try {
-    const existingUser = await prisma.user.findUnique({ where: { email } });
-    if (existingUser) return res.status(400).json({ error: 'Email already exists' });
+    // Check if user exists
+    const existingUser = await prisma.user.findUnique({ 
+      where: { email } 
+    });
+    
+    if (existingUser) {
+      return res.status(400).json({ 
+        error: 'Email already exists' 
+      });
+    }
 
+    // Hash password
     const hashedPassword = await bcrypt.hash(password, 10);
 
-    // ONLY THESE EMAILS CAN BE ADMIN
+    // Only specific emails can be ADMIN
     const adminEmails = ['bcsbs2212215@szabist.pk', 'muskanvijay942@gmail.com'];
     const userRole = adminEmails.includes(email) ? 'ADMIN' : 'USER';
 
+    // Create user WITHOUT OTP
     const user = await prisma.user.create({
       data: { 
         email, 
         password: hashedPassword, 
-        role: userRole 
+        role: userRole,
+        name: name || email.split('@')[0] // Use name or default to email username
       }
     });
 
-    // Generate OTP
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
-    const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
+    // Generate JWT token directly (no OTP verification)
+    const token = jwt.sign(
+      { 
+        userId: user.id, 
+        role: user.role,
+        email: user.email 
+      },
+      process.env.JWT_SECRET,
+      { expiresIn: '24h' }
+    );
 
-    await prisma.otp.create({
-      data: { userId: user.id, otp, expiresAt }
+    console.log(`✅ SIGNUP SUCCESS → ${email} | Role: ${userRole}`);
+
+    res.json({ 
+      success: true,
+      message: 'Registration successful!',
+      token, 
+      userId: user.id, 
+      role: user.role,
+      user: {
+        id: user.id,
+        email: user.email,
+        name: user.name,
+        role: user.role
+      }
     });
-
-    await sendEmailOTP(email, otp);
-    console.log(`SIGNUP OTP → ${email}: ${otp} | Role: ${userRole}`);
-
-    res.json({ message: 'Check your email for OTP', userId: user.id });
+    
   } catch (error) {
-    console.error('Signup error:', error);
-    res.status(500).json({ error: 'Server error' });
+    console.error('❌ Signup error:', error);
+    res.status(500).json({ 
+      success: false,
+      error: 'Registration failed. Please try again.',
+      details: error.message 
+    });
   }
 };
 
+// exports.login = async (req, res) => {
+//   const { email, password } = req.body;
+//   try {
+//     const user = await prisma.user.findUnique({ where: { email } });
+//     if (!user || !(await bcrypt.compare(password, user.password))) {
+//       return res.status(401).json({ error: 'Invalid email or password' });
+//     }
+
+//     const token = jwt.sign(
+//       { userId: user.id, role: user.role },
+//       process.env.JWT_SECRET,
+//       { expiresIn: '24h' }
+//     );
+
+//     res.json({ 
+//       token, 
+//       userId: user.id, 
+//       role: user.role,
+//       message: 'Login successful'
+//     });
+//   } catch (error) {
+//     console.error('Login error:', error);a
+//     res.status(500).json({ error: 'Server error' });
+//   }
+// };
 
 exports.login = async (req, res) => {
   const { email, password } = req.body;
+  
   try {
-    const user = await prisma.user.findUnique({ where: { email } });
+    const user = await prisma.user.findUnique({ 
+      where: { email } 
+    });
+    
     if (!user || !(await bcrypt.compare(password, user.password))) {
-      return res.status(401).json({ error: 'Invalid email or password' });
+      return res.status(401).json({ 
+        success: false,
+        error: 'Invalid email or password' 
+      });
     }
 
     const token = jwt.sign(
-      { userId: user.id, role: user.role },
+      { 
+        userId: user.id, 
+        role: user.role,
+        email: user.email 
+      },
       process.env.JWT_SECRET,
       { expiresIn: '24h' }
     );
 
     res.json({ 
+      success: true,
+      message: 'Login successful',
       token, 
       userId: user.id, 
       role: user.role,
-      message: 'Login successful'
+      user: {
+        id: user.id,
+        email: user.email,
+        name: user.name,
+        role: user.role,
+        profilePic: user.profilePic
+      }
     });
+    
   } catch (error) {
-    console.error('Login error:', error);a
-    res.status(500).json({ error: 'Server error' });
+    console.error('❌ Login error:', error);
+    res.status(500).json({ 
+      success: false,
+      error: 'Login failed. Please try again.' 
+    });
   }
 };
 
