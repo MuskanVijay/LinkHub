@@ -1,3 +1,4 @@
+
 app.get('/api/admin/debug', (req, res) => {
   console.log('🔍 Debug route hit from server.js');
   res.json({ 

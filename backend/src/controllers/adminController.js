@@ -1,8 +1,6 @@
-// controllers/adminController.js
-const { PrismaClient } = require('../../src/generated/prisma');
+const { PrismaClient } = require('@prisma/client');
 const prisma = new PrismaClient();
 
-// Admin dashboard stats - FIXED: using drafts instead of posts
 exports.getDashboardStats = async (req, res) => {
   try {
     const totalUsers = await prisma.user.count();
@@ -134,14 +132,24 @@ exports.updateUser = async (req, res) => {
   }
 };
 
-// Delete user
 exports.deleteUser = async (req, res) => {
   try {
     const { id } = req.params;
+    const userId = parseInt(id);
+
+    // Check if valid ID
+    if (isNaN(userId)) {
+      return res.status(400).json({ 
+        success: false,
+        error: 'Invalid user ID' 
+      });
+    }
+
+    console.log(`🗑️ Attempting to delete user ID: ${userId}`);
 
     // Check if user exists
     const user = await prisma.user.findUnique({
-      where: { id: parseInt(id) }
+      where: { id: userId }
     });
 
     if (!user) {
@@ -151,7 +159,15 @@ exports.deleteUser = async (req, res) => {
       });
     }
 
-    // Prevent deleting admins
+    // Prevent deleting self
+    if (userId === req.user.userId) {
+      return res.status(400).json({ 
+        success: false,
+        error: 'Cannot delete your own account' 
+      });
+    }
+
+    // Prevent deleting admins (optional)
     if (user.role === 'ADMIN') {
       return res.status(400).json({ 
         success: false,
@@ -159,22 +175,110 @@ exports.deleteUser = async (req, res) => {
       });
     }
 
-    await prisma.user.delete({
-      where: { id: parseInt(id) }
+    console.log(`🗑️ Starting deletion process for user: ${user.email}`);
+
+    await prisma.$transaction(async (tx) => {
+      console.log('1️⃣ Deleting Social Connections (Published Posts first)...');
+      
+      await tx.publishedPost.deleteMany({
+        where: {
+          socialAccount: {
+            userId: userId
+          }
+        }
+      });
+      console.log('✅ Published Posts deleted');
+
+      console.log('2️⃣ Deleting Social Connections...');
+      await tx.socialConnection.deleteMany({
+        where: { userId: userId }
+      });
+      console.log('✅ Social Connections deleted');
+
+      console.log('3️⃣ Deleting Drafts (Published Posts first)...');
+      await tx.publishedPost.deleteMany({
+        where: {
+          draft: {
+            userId: userId
+          }
+        }
+      });
+      console.log('✅ Published Posts for drafts deleted');
+
+      console.log('4️⃣ Deleting Drafts...');
+      await tx.draft.deleteMany({
+        where: { userId: userId }
+      });
+      console.log('✅ Drafts deleted');
+
+      console.log('5️⃣ Deleting FAQ Replies...');
+      await tx.faqReply.deleteMany({
+        where: { userId: userId }
+      });
+      console.log('✅ FAQ Replies deleted');
+
+      console.log('6️⃣ Deleting FAQ Questions...');
+      await tx.faqQuestion.deleteMany({
+        where: { userId: userId }
+      });
+      console.log('✅ FAQ Questions deleted');
+
+      console.log('7️⃣ Deleting Contact Messages...');
+      await tx.contactMessage.deleteMany({
+        where: { userId: userId }
+      });
+      console.log('✅ Contact Messages deleted');
+
+      console.log('8️⃣ Deleting User...');
+      await tx.user.delete({
+        where: { id: userId }
+      });
+      console.log('✅ User deleted');
     });
+
+    console.log(`✅ Successfully deleted user: ${user.email} (ID: ${userId})`);
 
     res.json({ 
       success: true,
-      message: 'User deleted successfully' 
+      message: `User "${user.email}" has been deleted successfully along with all associated data.`,
+      deletedUser: {
+        id: user.id,
+        email: user.email,
+        name: user.name
+      }
     });
   } catch (error) {
-    console.error('Delete user error:', error);
+    console.error('❌ Delete user error:', error);
+    
+    // Handle specific Prisma errors
+    if (error.code === 'P2025') {
+      return res.status(404).json({ 
+        success: false,
+        error: 'User not found' 
+      });
+    }
+    
+    if (error.code === 'P2003') {
+      const constraint = error.meta?.constraint || 'Unknown constraint';
+      console.error(`Foreign key constraint violation: ${constraint}`);
+      
+      return res.status(500).json({ 
+        success: false,
+        error: 'Cannot delete user due to remaining related records',
+        details: `Please check if all related records are being deleted. Constraint: ${constraint}`,
+        code: error.code
+      });
+    }
+    
     res.status(500).json({ 
       success: false,
-      error: 'Failed to delete user' 
+      error: 'Failed to delete user',
+      details: error.message,
+      code: error.code
     });
   }
 };
+
 exports.updateUserStatus = async (req, res) => {
   try {
     const { id } = req.params;

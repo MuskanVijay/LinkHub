@@ -8,8 +8,6 @@ async function checkEmails() {
   const emailsToCheck = [
     'bcsbs2212215@szabist.pk',
     'muskanvijay942@gmail.com',
-    'bcsbz2212215@szabist.pk', // Typo version
-    'muskamylay942@gmail.com'  // Typo version
   ];
   
   try {
